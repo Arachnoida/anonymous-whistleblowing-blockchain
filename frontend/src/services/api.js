@@ -1,98 +1,94 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 
-async function parseResponse(response) {
+function normalizeError(payload, fallback) {
+  if (!payload) return fallback
+  if (typeof payload === 'string') return payload
+  if (payload.detail) {
+    if (Array.isArray(payload.detail)) {
+      return payload.detail.map((item) => item.msg || JSON.stringify(item)).join(', ')
+    }
+    return String(payload.detail)
+  }
+  if (payload.message) return String(payload.message)
+  return fallback
+}
+
+async function request(path, options = {}) {
+  const response = await fetch(`${API_BASE_URL}${path}`, options)
   const contentType = response.headers.get('content-type') || ''
-  const data = contentType.includes('application/json') ? await response.json() : await response.text()
+  const payload = contentType.includes('application/json') ? await response.json() : await response.text()
 
   if (!response.ok) {
-    const message = typeof data === 'object' ? data.detail || JSON.stringify(data) : data
-    throw new Error(message || 'Request failed')
+    throw new Error(normalizeError(payload, `Request failed with status ${response.status}`))
   }
 
-  return data
+  return payload
 }
 
 function investigatorHeaders(token) {
-  const cleanToken = String(token || '').trim()
-
   return {
-    Authorization: `Bearer ${cleanToken}`,
+    Authorization: `Bearer ${String(token || '').trim()}`,
+    'Content-Type': 'application/json',
   }
 }
 
-export async function submitReport(payload) {
+export async function submitReport(form) {
   const formData = new FormData()
-  formData.append('title', payload.title)
-  formData.append('category', payload.category)
-  formData.append('description', payload.description)
+  formData.append('title', form.title)
+  formData.append('category', form.category)
+  formData.append('incident_location', form.incident_location || '')
+  formData.append('incident_date', form.incident_date || '')
+  formData.append('description', form.description)
 
-  if (payload.incident_location) formData.append('incident_location', payload.incident_location)
-  if (payload.incident_date) formData.append('incident_date', payload.incident_date)
-  if (payload.evidence) formData.append('evidence', payload.evidence)
+  if (form.evidence) {
+    formData.append('evidence', form.evidence)
+  }
 
-  const response = await fetch(`${API_BASE_URL}/api/reports`, {
+  return request('/api/reports', {
     method: 'POST',
     body: formData,
   })
-
-  return parseResponse(response)
 }
 
 export async function checkStatus(trackingCode) {
-  const response = await fetch(`${API_BASE_URL}/api/reports/status/${encodeURIComponent(trackingCode)}`)
-  return parseResponse(response)
+  return request(`/api/reports/status/${encodeURIComponent(trackingCode.trim())}`)
 }
 
 export async function listInvestigatorReports(token) {
-  const response = await fetch(`${API_BASE_URL}/api/investigator/reports`, {
+  return request('/api/investigator/reports', {
     headers: investigatorHeaders(token),
   })
-
-  return parseResponse(response)
 }
 
 export async function getInvestigatorStats(token) {
-  const response = await fetch(`${API_BASE_URL}/api/investigator/stats`, {
+  return request('/api/investigator/stats', {
     headers: investigatorHeaders(token),
   })
-
-  return parseResponse(response)
 }
 
 export async function getInvestigatorReport(token, reportId) {
-  const response = await fetch(`${API_BASE_URL}/api/investigator/reports/${encodeURIComponent(reportId)}`, {
+  return request(`/api/investigator/reports/${encodeURIComponent(reportId)}`, {
     headers: investigatorHeaders(token),
   })
-
-  return parseResponse(response)
 }
 
 export async function getReportAuditLogs(token, reportId) {
-  const response = await fetch(`${API_BASE_URL}/api/investigator/reports/${encodeURIComponent(reportId)}/audit-logs`, {
+  return request(`/api/investigator/reports/${encodeURIComponent(reportId)}/audit-logs`, {
     headers: investigatorHeaders(token),
   })
-
-  return parseResponse(response)
-}
-
-export async function verifyReportIntegrity(token, reportId) {
-  const response = await fetch(`${API_BASE_URL}/api/investigator/reports/${encodeURIComponent(reportId)}/verify`, {
-    method: 'POST',
-    headers: investigatorHeaders(token),
-  })
-
-  return parseResponse(response)
 }
 
 export async function updateReportStatus(token, reportId, status) {
-  const response = await fetch(`${API_BASE_URL}/api/investigator/reports/${encodeURIComponent(reportId)}/status`, {
+  return request(`/api/investigator/reports/${encodeURIComponent(reportId)}/status`, {
     method: 'PATCH',
-    headers: {
-      ...investigatorHeaders(token),
-      'Content-Type': 'application/json',
-    },
+    headers: investigatorHeaders(token),
     body: JSON.stringify({ status }),
   })
+}
 
-  return parseResponse(response)
+export async function verifyReportIntegrity(token, reportId) {
+  return request(`/api/investigator/reports/${encodeURIComponent(reportId)}/verify`, {
+    method: 'POST',
+    headers: investigatorHeaders(token),
+  })
 }

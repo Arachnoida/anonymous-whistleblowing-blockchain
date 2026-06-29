@@ -1,15 +1,29 @@
 import json
 import secrets
 from datetime import datetime, timezone
-from pathlib import Path
+
 from fastapi import UploadFile
+
 from app.database import get_db
 from app.models.status import ReportStatus
-from app.services.encryption_service import encrypt_bytes, decrypt_bytes
-from app.services.hashing_service import sha256_bytes, sha256_text, combined_hash as make_combined_hash
-from app.services.storage_service import save_encrypted_report, save_encrypted_evidence, read_file, report_payload_to_bytes
 from app.services import blockchain_service
 from app.services.blockchain_service import BlockchainUnavailable
+from app.services.encryption_service import decrypt_bytes, encrypt_bytes
+from app.services.hashing_service import combined_hash as make_combined_hash
+from app.services.hashing_service import sha256_bytes, sha256_text
+from app.services.storage_service import (
+    read_file,
+    report_payload_to_bytes,
+    save_encrypted_evidence,
+    save_encrypted_report,
+)
+
+
+TERMINAL_STATUSES = {
+    ReportStatus.CLOSED.value,
+    ReportStatus.REJECTED.value,
+    ReportStatus.TAMPERED.value,
+}
 
 
 def now_iso() -> str:
@@ -23,6 +37,23 @@ def generate_report_id() -> str:
 
 def generate_tracking_code() -> str:
     return f"TRK-{secrets.token_urlsafe(18)}"
+
+
+def _insert_audit_log(
+    report_id: str,
+    actor_role: str,
+    action: str,
+    details: str | None = None,
+    tx_hash: str | None = None,
+) -> None:
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO audit_logs (report_id, actor_role, action, details, tx_hash, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (report_id, actor_role, action, details, tx_hash, now_iso()),
+        )
 
 
 async def submit_report(
@@ -46,6 +77,7 @@ async def submit_report(
         "description": description,
         "created_at": created_at,
     }
+
     payload_bytes = report_payload_to_bytes(payload)
     encrypted_report = encrypt_bytes(payload_bytes, associated_data=report_id.encode("utf-8"))
     report_path = save_encrypted_report(report_id, encrypted_report)
@@ -54,6 +86,7 @@ async def submit_report(
     evidence_path = None
     evidence_hash = None
     evidence_filename = None
+
     if evidence is not None and evidence.filename:
         raw_evidence = await evidence.read()
         if raw_evidence:
@@ -68,6 +101,7 @@ async def submit_report(
     tx_hash = None
     chain_status = "OFFCHAIN_ONLY"
     status = ReportStatus.SUBMITTED.value
+
     try:
         tx_hash = blockchain_service.register_report(report_id, report_hash, evidence_hash, combined)
         chain_status = "ON_CHAIN"
@@ -80,22 +114,58 @@ async def submit_report(
         conn.execute(
             """
             INSERT INTO reports (
-                report_id, tracking_code_hash, title_preview, category,
-                incident_location, incident_date, report_path, evidence_path,
-                evidence_filename, report_hash, evidence_hash, combined_hash,
-                status, tx_hash, chain_status, created_at, updated_at
+                report_id,
+                tracking_code_hash,
+                title_preview,
+                category,
+                incident_location,
+                incident_date,
+                report_path,
+                evidence_path,
+                evidence_filename,
+                report_hash,
+                evidence_hash,
+                combined_hash,
+                status,
+                tx_hash,
+                chain_status,
+                created_at,
+                updated_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                report_id, tracking_code_hash, title[:120], category,
-                incident_location, incident_date, str(report_path), str(evidence_path) if evidence_path else None,
-                evidence_filename, report_hash, evidence_hash, combined,
-                status, tx_hash, chain_status, created_at, created_at,
+                report_id,
+                tracking_code_hash,
+                title[:120],
+                category,
+                incident_location,
+                incident_date,
+                str(report_path),
+                str(evidence_path) if evidence_path else None,
+                evidence_filename,
+                report_hash,
+                evidence_hash,
+                combined,
+                status,
+                tx_hash,
+                chain_status,
+                created_at,
+                created_at,
             ),
         )
         conn.execute(
-            "INSERT INTO audit_logs (report_id, actor_role, action, details, tx_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (report_id, "WHISTLEBLOWER", "SUBMITTED", "Report submitted anonymously", tx_hash, created_at),
+            """
+            INSERT INTO audit_logs (report_id, actor_role, action, details, tx_hash, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                report_id,
+                "WHISTLEBLOWER",
+                "SUBMITTED",
+                "Report submitted anonymously",
+                tx_hash,
+                created_at,
+            ),
         )
 
     return {
@@ -114,7 +184,11 @@ def get_status_by_tracking_code(tracking_code: str) -> dict | None:
     tracking_hash = sha256_text(tracking_code)
     with get_db() as conn:
         row = conn.execute(
-            "SELECT report_id, status, category, created_at, updated_at, chain_status, tx_hash FROM reports WHERE tracking_code_hash = ?",
+            """
+            SELECT report_id, status, category, created_at, updated_at, chain_status, tx_hash
+            FROM reports
+            WHERE tracking_code_hash = ?
+            """,
             (tracking_hash,),
         ).fetchone()
     return dict(row) if row else None
@@ -123,19 +197,52 @@ def get_status_by_tracking_code(tracking_code: str) -> dict | None:
 def list_reports() -> list[dict]:
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT report_id, title_preview, category, status, created_at, chain_status FROM reports ORDER BY created_at DESC"
+            """
+            SELECT report_id, title_preview, category, status, created_at, chain_status
+            FROM reports
+            ORDER BY created_at DESC
+            """
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def get_investigator_stats() -> dict:
+    with get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_reports,
+                SUM(CASE WHEN chain_status = 'ON_CHAIN' THEN 1 ELSE 0 END) AS on_chain_reports,
+                SUM(CASE WHEN status NOT IN ('CLOSED', 'REJECTED', 'TAMPERED') THEN 1 ELSE 0 END) AS open_reports,
+                SUM(CASE WHEN status = 'TAMPERED' THEN 1 ELSE 0 END) AS tampered_reports,
+                SUM(CASE WHEN status = 'CLOSED' THEN 1 ELSE 0 END) AS closed_reports,
+                SUM(CASE WHEN status = 'REJECTED' THEN 1 ELSE 0 END) AS rejected_reports
+            FROM reports
+            """
+        ).fetchone()
+
+    data = dict(row) if row else {}
+    return {
+        "total_reports": data.get("total_reports") or 0,
+        "on_chain_reports": data.get("on_chain_reports") or 0,
+        "open_reports": data.get("open_reports") or 0,
+        "tampered_reports": data.get("tampered_reports") or 0,
+        "closed_reports": data.get("closed_reports") or 0,
+        "rejected_reports": data.get("rejected_reports") or 0,
+    }
 
 
 def _verify_integrity(row: dict) -> bool:
     encrypted_report = read_file(row["report_path"])
     report_hash = sha256_bytes(encrypted_report)
+
     evidence_hash = None
     if row.get("evidence_path"):
         encrypted_evidence = read_file(row["evidence_path"])
         evidence_hash = sha256_bytes(encrypted_evidence)
+
     combined = make_combined_hash(report_hash, evidence_hash)
+
     return (
         report_hash == row["report_hash"]
         and (row["evidence_hash"] is None or evidence_hash == row["evidence_hash"])
@@ -146,23 +253,27 @@ def _verify_integrity(row: dict) -> bool:
 def get_report_detail(report_id: str) -> dict | None:
     with get_db() as conn:
         row = conn.execute("SELECT * FROM reports WHERE report_id = ?", (report_id,)).fetchone()
-        if not row:
-            return None
-        report = dict(row)
 
+    if not row:
+        return None
+
+    report = dict(row)
     integrity_valid = _verify_integrity(report)
+
     encrypted_report = read_file(report["report_path"])
     payload_bytes = decrypt_bytes(encrypted_report, associated_data=report_id.encode("utf-8"))
     payload = json.loads(payload_bytes.decode("utf-8"))
 
     if not integrity_valid:
         update_report_status(report_id, ReportStatus.TAMPERED.value, actor_role="SYSTEM")
+        report["status"] = ReportStatus.TAMPERED.value
 
-    with get_db() as conn:
-        conn.execute(
-            "INSERT INTO audit_logs (report_id, actor_role, action, details, tx_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (report_id, "INVESTIGATOR", "VIEWED", "Investigator opened report detail", None, now_iso()),
-        )
+    _insert_audit_log(
+        report_id=report_id,
+        actor_role="INVESTIGATOR",
+        action="VIEWED",
+        details="Investigator opened report detail",
+    )
 
     return {
         "report_id": report_id,
@@ -172,7 +283,7 @@ def get_report_detail(report_id: str) -> dict | None:
         "incident_date": payload.get("incident_date"),
         "description": payload["description"],
         "evidence_filename": report.get("evidence_filename"),
-        "status": ReportStatus.TAMPERED.value if not integrity_valid else report["status"],
+        "status": report["status"],
         "integrity_valid": integrity_valid,
         "report_hash": report["report_hash"],
         "evidence_hash": report.get("evidence_hash"),
@@ -184,6 +295,61 @@ def get_report_detail(report_id: str) -> dict | None:
     }
 
 
+def get_report_audit_logs(report_id: str) -> list[dict] | None:
+    with get_db() as conn:
+        exists = conn.execute("SELECT report_id FROM reports WHERE report_id = ?", (report_id,)).fetchone()
+        if not exists:
+            return None
+
+        rows = conn.execute(
+            """
+            SELECT id, report_id, actor_role, action, details, tx_hash, created_at
+            FROM audit_logs
+            WHERE report_id = ?
+            ORDER BY created_at DESC, id DESC
+            """,
+            (report_id,),
+        ).fetchall()
+
+    return [dict(row) for row in rows]
+
+
+def verify_report_integrity(report_id: str) -> dict | None:
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM reports WHERE report_id = ?", (report_id,)).fetchone()
+
+    if not row:
+        return None
+
+    report = dict(row)
+    integrity_valid = _verify_integrity(report)
+    status = report["status"]
+
+    if not integrity_valid:
+        updated = update_report_status(report_id, ReportStatus.TAMPERED.value, actor_role="SYSTEM")
+        status = updated["status"] if updated else ReportStatus.TAMPERED.value
+        message = "Integrity verification failed. Report status changed to TAMPERED."
+    else:
+        if status in {ReportStatus.SUBMITTED.value, ReportStatus.REGISTERED_ON_CHAIN.value}:
+            updated = update_report_status(report_id, ReportStatus.VERIFIED.value, actor_role="INVESTIGATOR")
+            status = updated["status"] if updated else ReportStatus.VERIFIED.value
+        else:
+            _insert_audit_log(
+                report_id=report_id,
+                actor_role="INVESTIGATOR",
+                action="INTEGRITY_VERIFIED",
+                details="Report integrity verified successfully",
+            )
+        message = "Integrity verification passed. Report hash and evidence hash are valid."
+
+    return {
+        "report_id": report_id,
+        "integrity_valid": integrity_valid,
+        "status": status,
+        "message": message,
+    }
+
+
 def update_report_status(report_id: str, status: str, actor_role: str = "INVESTIGATOR") -> dict | None:
     allowed = {s.value for s in ReportStatus}
     if status not in allowed:
@@ -192,6 +358,7 @@ def update_report_status(report_id: str, status: str, actor_role: str = "INVESTI
     updated_at = now_iso()
     tx_hash = None
     chain_status = "OFFCHAIN_ONLY"
+
     try:
         tx_hash = blockchain_service.update_status(report_id, status)
         chain_status = "ON_CHAIN"
@@ -202,13 +369,28 @@ def update_report_status(report_id: str, status: str, actor_role: str = "INVESTI
         existing = conn.execute("SELECT report_id FROM reports WHERE report_id = ?", (report_id,)).fetchone()
         if not existing:
             return None
+
         conn.execute(
-            "UPDATE reports SET status = ?, updated_at = ?, tx_hash = ?, chain_status = ? WHERE report_id = ?",
+            """
+            UPDATE reports
+            SET status = ?, updated_at = ?, tx_hash = ?, chain_status = ?
+            WHERE report_id = ?
+            """,
             (status, updated_at, tx_hash, chain_status, report_id),
         )
         conn.execute(
-            "INSERT INTO audit_logs (report_id, actor_role, action, details, tx_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (report_id, actor_role, "STATUS_UPDATED", f"Status updated to {status}", tx_hash, updated_at),
+            """
+            INSERT INTO audit_logs (report_id, actor_role, action, details, tx_hash, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                report_id,
+                actor_role,
+                "STATUS_UPDATED",
+                f"Status updated to {status}",
+                tx_hash,
+                updated_at,
+            ),
         )
 
     return {"report_id": report_id, "status": status, "tx_hash": tx_hash, "chain_status": chain_status}
