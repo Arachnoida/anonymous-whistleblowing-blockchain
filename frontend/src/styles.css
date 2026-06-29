@@ -1888,3 +1888,187 @@ code {
     border-radius: 0.9rem;
   }
 }
+
+/* =========================
+   Sprint 4: Blockchain Explorer + Integrity Timeline
+   ========================= */
+.sprint4-blockchain-grid {
+  align-items: stretch;
+}
+
+.explorer-panel {
+  position: relative;
+  overflow: hidden;
+}
+
+.explorer-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 14% 12%, rgba(56, 189, 248, 0.16), transparent 24%),
+    radial-gradient(circle at 86% 20%, rgba(16, 185, 129, 0.13), transparent 28%);
+}
+
+.explorer-panel > * {
+  position: relative;
+  z-index: 1;
+}
+
+.blockchain-proof-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 18px 0;
+}
+
+.sprint4-proof-grid {
+  margin-top: 12px;
+}
+
+.explorer-callout {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: center;
+  margin-top: 18px;
+  padding: 18px;
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  border-radius: 22px;
+  background: rgba(8, 47, 73, 0.34);
+}
+
+.explorer-status {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  color: #bae6fd;
+}
+
+.explorer-status svg {
+  color: #22d3ee;
+  flex: 0 0 auto;
+}
+
+.explorer-status strong {
+  display: block;
+  color: #f8fafc;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.explorer-status span {
+  display: block;
+  margin-top: 4px;
+  color: #9fb4d1;
+  line-height: 1.55;
+}
+
+.explorer-actions,
+.inline-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.chain-health-panel {
+  min-width: 0;
+}
+
+.integrity-lifecycle-panel {
+  min-height: 520px;
+}
+
+.integrity-timeline {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+  max-height: 640px;
+  overflow: auto;
+  padding-right: 8px;
+}
+
+.integrity-event {
+  display: grid;
+  grid-template-columns: 38px 1fr;
+  gap: 12px;
+  align-items: start;
+}
+
+.integrity-marker {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: #67e8f9;
+  background: rgba(14, 116, 144, 0.35);
+  border: 1px solid rgba(34, 211, 238, 0.22);
+  box-shadow: 0 0 22px rgba(34, 211, 238, 0.16);
+}
+
+.integrity-event.integrity-warning .integrity-marker {
+  color: #fcd34d;
+  background: rgba(120, 53, 15, 0.38);
+  border-color: rgba(245, 158, 11, 0.28);
+}
+
+.integrity-event.integrity-failed .integrity-marker {
+  color: #fca5a5;
+  background: rgba(127, 29, 29, 0.38);
+  border-color: rgba(248, 113, 113, 0.28);
+}
+
+.integrity-event-body {
+  padding: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 18px;
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.integrity-event-body p {
+  margin: 8px 0 0;
+  color: #9fb4d1;
+  line-height: 1.55;
+}
+
+.integrity-meta {
+  margin-top: 12px;
+}
+
+.integrity-hash-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.integrity-hash-strip code {
+  padding: 7px 10px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  color: #bfdbfe;
+  font-size: 0.78rem;
+}
+
+.soc-primary.compact,
+.soc-ghost.compact,
+.soc-secondary.compact {
+  padding: 10px 14px;
+  border-radius: 14px;
+  font-size: 0.88rem;
+}
+
+@media (max-width: 980px) {
+  .blockchain-proof-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .explorer-callout {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}

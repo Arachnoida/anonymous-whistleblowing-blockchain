@@ -394,3 +394,340 @@ def update_report_status(report_id: str, status: str, actor_role: str = "INVESTI
         )
 
     return {"report_id": report_id, "status": status, "tx_hash": tx_hash, "chain_status": chain_status}
+
+
+def _network_name(chain_id: int | None) -> str:
+    return {
+        31337: "Hardhat Local",
+        1337: "Ganache Local",
+        11155111: "Sepolia Testnet",
+        80002: "Polygon Amoy Testnet",
+    }.get(chain_id, f"Unknown Network ({chain_id})" if chain_id is not None else "Unknown Network")
+
+
+def _explorer_base_url(chain_id: int | None) -> str | None:
+    return {
+        11155111: "https://sepolia.etherscan.io/tx/",
+        80002: "https://amoy.polygonscan.com/tx/",
+    }.get(chain_id)
+
+
+def _load_contract_artifact() -> dict | None:
+    try:
+        from pathlib import Path
+        from app.core.config import get_settings
+
+        artifact_path = Path(get_settings().contract_artifact_path)
+        if not artifact_path.exists():
+            return None
+        return json.loads(artifact_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _connect_web3():
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    from web3 import Web3
+
+    w3 = Web3(Web3.HTTPProvider(settings.web3_provider_url))
+    return settings, w3
+
+
+def get_blockchain_system_status() -> dict:
+    """Return safe blockchain runtime metadata for the investigator UI.
+
+    This function deliberately avoids exposing private keys or sensitive runtime secrets.
+    It is safe to show the returned data in the dashboard.
+    """
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    artifact = _load_contract_artifact()
+    contract_address = artifact.get("address") if artifact else None
+
+    if not settings.blockchain_enabled:
+        return {
+            "blockchain_enabled": False,
+            "provider_url": settings.web3_provider_url,
+            "network_name": "Disabled",
+            "chain_id": None,
+            "connected": False,
+            "latest_block": None,
+            "gas_price_wei": None,
+            "contract_address": contract_address,
+            "explorer_base_url": None,
+            "message": "Blockchain integration is disabled in backend settings.",
+        }
+
+    try:
+        _settings, w3 = _connect_web3()
+        connected = bool(w3.is_connected())
+        if not connected:
+            return {
+                "blockchain_enabled": True,
+                "provider_url": settings.web3_provider_url,
+                "network_name": "Unavailable",
+                "chain_id": None,
+                "connected": False,
+                "latest_block": None,
+                "gas_price_wei": None,
+                "contract_address": contract_address,
+                "explorer_base_url": None,
+                "message": "Backend cannot connect to the configured Web3 provider.",
+            }
+
+        chain_id = int(w3.eth.chain_id)
+        latest_block = int(w3.eth.block_number)
+        gas_price = int(w3.eth.gas_price)
+        explorer_base = _explorer_base_url(chain_id)
+        return {
+            "blockchain_enabled": True,
+            "provider_url": settings.web3_provider_url,
+            "network_name": _network_name(chain_id),
+            "chain_id": chain_id,
+            "connected": True,
+            "latest_block": latest_block,
+            "gas_price_wei": gas_price,
+            "contract_address": contract_address,
+            "explorer_base_url": explorer_base,
+            "message": "Blockchain provider is reachable." if artifact else "Provider is reachable, but contract artifact is missing.",
+        }
+    except Exception as exc:
+        return {
+            "blockchain_enabled": True,
+            "provider_url": settings.web3_provider_url,
+            "network_name": "Error",
+            "chain_id": None,
+            "connected": False,
+            "latest_block": None,
+            "gas_price_wei": None,
+            "contract_address": contract_address,
+            "explorer_base_url": None,
+            "message": f"Blockchain status check failed: {type(exc).__name__}",
+        }
+
+
+def _get_report_row(report_id: str) -> dict | None:
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM reports WHERE report_id = ?", (report_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_blockchain_proof(report_id: str) -> dict | None:
+    report = _get_report_row(report_id)
+    if not report:
+        return None
+
+    system = get_blockchain_system_status()
+    tx_hash = report.get("tx_hash")
+    clean_tx = tx_hash if tx_hash and str(tx_hash).startswith("0x") else None
+    explorer_url = f"{system['explorer_base_url']}{clean_tx}" if system.get("explorer_base_url") and clean_tx else None
+
+    block_number = None
+    block_timestamp = None
+    gas_used = None
+
+    if system.get("connected") and clean_tx:
+        try:
+            _settings, w3 = _connect_web3()
+            receipt = w3.eth.get_transaction_receipt(clean_tx)
+            block_number = int(receipt.blockNumber)
+            gas_used = int(receipt.gasUsed)
+            block = w3.eth.get_block(receipt.blockNumber)
+            block_timestamp = datetime.fromtimestamp(int(block.timestamp), tz=timezone.utc).isoformat()
+        except Exception:
+            # The tx may belong to a previous local Hardhat session. Keep the proof response graceful.
+            block_number = None
+            block_timestamp = None
+            gas_used = None
+
+    if report.get("chain_status") == "ON_CHAIN" and clean_tx:
+        verification_result = "ON_CHAIN_PROOF_AVAILABLE"
+        message = "A blockchain transaction hash is associated with this report."
+    elif report.get("chain_status") == "OFFCHAIN_ONLY":
+        verification_result = "OFFCHAIN_ONLY"
+        message = "This report is stored with local integrity proof only. Blockchain registration was unavailable."
+    else:
+        verification_result = "PENDING"
+        message = "Blockchain proof is not available yet."
+
+    return {
+        "report_id": report_id,
+        "network_name": system.get("network_name") or "Unknown Network",
+        "chain_id": system.get("chain_id"),
+        "contract_address": system.get("contract_address"),
+        "tx_hash": clean_tx or tx_hash,
+        "block_number": block_number,
+        "block_timestamp": block_timestamp,
+        "gas_used": gas_used,
+        "function_name": "registerReport/updateStatus" if clean_tx else None,
+        "combined_hash": report["combined_hash"],
+        "report_hash": report["report_hash"],
+        "evidence_hash": report.get("evidence_hash"),
+        "verification_result": verification_result,
+        "explorer_url": explorer_url,
+        "local_network": system.get("chain_id") in {31337, 1337},
+        "message": message,
+    }
+
+
+def _timeline_item(
+    report_id: str,
+    event_type: str,
+    title: str,
+    description: str,
+    created_at: str,
+    event_status: str = "DONE",
+    actor_role: str = "SYSTEM",
+    tx_hash: str | None = None,
+    report_hash: str | None = None,
+    evidence_hash: str | None = None,
+    combined_hash: str | None = None,
+    block_number: int | None = None,
+) -> dict:
+    return {
+        "id": f"{event_type}-{created_at}-{actor_role}",
+        "report_id": report_id,
+        "event_type": event_type,
+        "title": title,
+        "description": description,
+        "event_status": event_status,
+        "actor_role": actor_role,
+        "tx_hash": tx_hash,
+        "report_hash": report_hash,
+        "evidence_hash": evidence_hash,
+        "combined_hash": combined_hash,
+        "block_number": block_number,
+        "created_at": created_at,
+    }
+
+
+def get_integrity_timeline(report_id: str) -> list[dict] | None:
+    report = _get_report_row(report_id)
+    if not report:
+        return None
+
+    proof = get_blockchain_proof(report_id)
+    created_at = report["created_at"]
+    updated_at = report["updated_at"]
+    events: list[dict] = [
+        _timeline_item(
+            report_id,
+            "REPORT_SUBMITTED",
+            "Report submitted",
+            "Anonymous report payload accepted by backend service.",
+            created_at,
+            actor_role="WHISTLEBLOWER",
+            tx_hash=report.get("tx_hash"),
+        ),
+        _timeline_item(
+            report_id,
+            "REPORT_ENCRYPTED",
+            "Report encrypted",
+            "Report payload was encrypted before off-chain storage.",
+            created_at,
+            report_hash=report.get("report_hash"),
+        ),
+        _timeline_item(
+            report_id,
+            "REPORT_HASH_GENERATED",
+            "Report hash generated",
+            "SHA-256 fingerprint generated from encrypted report payload.",
+            created_at,
+            report_hash=report.get("report_hash"),
+        ),
+        _timeline_item(
+            report_id,
+            "COMBINED_HASH_GENERATED",
+            "Combined hash generated",
+            "Report and evidence fingerprints were combined into one integrity proof.",
+            created_at,
+            report_hash=report.get("report_hash"),
+            evidence_hash=report.get("evidence_hash"),
+            combined_hash=report.get("combined_hash"),
+        ),
+    ]
+
+    if report.get("evidence_hash"):
+        events.insert(
+            3,
+            _timeline_item(
+                report_id,
+                "EVIDENCE_HASH_GENERATED",
+                "Evidence hash generated",
+                "SHA-256 fingerprint generated from encrypted evidence file.",
+                created_at,
+                evidence_hash=report.get("evidence_hash"),
+            ),
+        )
+
+    if report.get("chain_status") == "ON_CHAIN":
+        events.append(
+            _timeline_item(
+                report_id,
+                "BLOCKCHAIN_REGISTERED",
+                "Blockchain proof registered",
+                "Combined hash was registered through the smart contract transaction.",
+                proof.get("block_timestamp") or created_at,
+                tx_hash=proof.get("tx_hash"),
+                combined_hash=report.get("combined_hash"),
+                block_number=proof.get("block_number"),
+            )
+        )
+    else:
+        events.append(
+            _timeline_item(
+                report_id,
+                "BLOCKCHAIN_FALLBACK",
+                "Blockchain fallback mode",
+                "Blockchain registration was unavailable, so local encrypted integrity proof is being used.",
+                created_at,
+                event_status="WARNING",
+                tx_hash=report.get("tx_hash"),
+                combined_hash=report.get("combined_hash"),
+            )
+        )
+
+    try:
+        integrity_valid = _verify_integrity(report)
+    except Exception:
+        integrity_valid = False
+
+    events.append(
+        _timeline_item(
+            report_id,
+            "INTEGRITY_RECHECKED",
+            "Integrity rechecked",
+            "Encrypted payload hash matches stored proof." if integrity_valid else "Integrity mismatch detected during recheck.",
+            updated_at,
+            event_status="DONE" if integrity_valid else "FAILED",
+            actor_role="SYSTEM",
+            report_hash=report.get("report_hash"),
+            evidence_hash=report.get("evidence_hash"),
+            combined_hash=report.get("combined_hash"),
+        )
+    )
+
+    audit_logs = get_report_audit_logs(report_id) or []
+    for audit in audit_logs:
+        if audit.get("action") in {"INTEGRITY_VERIFIED", "STATUS_UPDATED"}:
+            events.append(
+                _timeline_item(
+                    report_id,
+                    audit["action"],
+                    audit["action"].replace("_", " ").title(),
+                    audit.get("details") or "Operational integrity event recorded.",
+                    audit["created_at"],
+                    actor_role=audit.get("actor_role") or "SYSTEM",
+                    tx_hash=audit.get("tx_hash"),
+                    combined_hash=report.get("combined_hash"),
+                )
+            )
+
+    def sort_key(item: dict) -> tuple[float, str]:
+        parsed = datetime.fromisoformat(item["created_at"].replace("Z", "+00:00"))
+        return (parsed.timestamp(), item["event_type"])
+
+    return sorted(events, key=sort_key)

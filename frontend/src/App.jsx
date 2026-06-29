@@ -34,9 +34,12 @@ import {
 } from 'lucide-react'
 import {
   checkStatus,
+  getBlockchainStatus,
   getInvestigatorReport,
   getInvestigatorStats,
   getReportAuditLogs,
+  getReportBlockchainProof,
+  getReportIntegrityTimeline,
   listInvestigatorReports,
   submitReport,
   updateReportStatus,
@@ -112,6 +115,20 @@ function shortHash(value, visible = 10) {
   const text = String(value)
   if (text.length <= visible * 2 + 3) return text
   return `${text.slice(0, visible)}...${text.slice(-visible)}`
+}
+
+function formatNumber(value) {
+  if (value === null || value === undefined || value === '') return '-'
+  const parsed = Number(value)
+  if (Number.isNaN(parsed)) return String(value)
+  return new Intl.NumberFormat('id-ID').format(parsed)
+}
+
+function formatWei(value) {
+  if (value === null || value === undefined) return '-'
+  const parsed = Number(value)
+  if (Number.isNaN(parsed)) return String(value)
+  return `${formatNumber(parsed)} wei`
 }
 
 function useRoute() {
@@ -763,14 +780,19 @@ function CaseOverviewTab({ report }) {
   )
 }
 
-function BlockchainEvidenceTab({ report, onCopied, onVerify, verifying }) {
+function BlockchainEvidenceTab({ report, proof, systemStatus, loading, onCopied, onVerify, verifying }) {
+  const explorerDisabled = !proof?.explorer_url
+  const openExplorer = () => {
+    if (proof?.explorer_url) window.open(proof.explorer_url, '_blank', 'noopener,noreferrer')
+  }
+
   return (
-    <div className="workspace-tab-grid">
-      <article className="soc-panel workspace-panel-large blockchain-evidence-v2">
+    <div className="workspace-tab-grid sprint4-blockchain-grid">
+      <article className="soc-panel workspace-panel-large blockchain-evidence-v2 explorer-panel">
         <div className="panel-heading inline-heading">
           <div>
-            <h2>Blockchain Evidence</h2>
-            <p>Technical proof package for report integrity verification.</p>
+            <h2>Blockchain Proof Explorer</h2>
+            <p>Readable proof package for smart contract evidence, transaction context, and integrity verification.</p>
           </div>
           <div className="chain-stack">
             <ChainBadge chainStatus={report.chain_status} />
@@ -778,36 +800,135 @@ function BlockchainEvidenceTab({ report, onCopied, onVerify, verifying }) {
           </div>
         </div>
 
-        <div className="proof-grid">
-          <CopyableValue label="Transaction Hash" value={report.tx_hash} onCopied={onCopied} emphasize />
-          <CopyableValue label="Report Hash" value={report.report_hash} onCopied={onCopied} />
-          <CopyableValue label="Evidence Hash" value={report.evidence_hash} onCopied={onCopied} />
-          <CopyableValue label="Combined Hash" value={report.combined_hash} onCopied={onCopied} emphasize />
-        </div>
+        {loading ? (
+          <LoadingState title="Loading blockchain proof" description="Fetching transaction receipt, network metadata, and contract context." />
+        ) : (
+          <>
+            <div className="blockchain-proof-grid">
+              <DataRow label="Network" value={proof?.network_name || systemStatus?.network_name || 'Unknown'} />
+              <DataRow label="Chain ID" value={proof?.chain_id ? String(proof.chain_id) : systemStatus?.chain_id ? String(systemStatus.chain_id) : '-'} mono />
+              <DataRow label="Latest Block" value={formatNumber(systemStatus?.latest_block)} mono />
+              <DataRow label="Gas Price" value={formatWei(systemStatus?.gas_price_wei)} mono />
+              <DataRow label="Function" value={proof?.function_name || 'registerReport()'} mono />
+              <DataRow label="Gas Used" value={formatNumber(proof?.gas_used)} mono />
+              <DataRow label="Block Number" value={formatNumber(proof?.block_number)} mono />
+              <DataRow label="Block Timestamp" value={formatDate(proof?.block_timestamp)} />
+            </div>
 
-        <div className="verification-callout">
-          <Fingerprint size={22} />
-          <div>
-            <strong>Integrity Verification</strong>
-            <p>Backend akan menghitung ulang hash dari encrypted payload dan membandingkannya dengan hash yang tercatat.</p>
-          </div>
-          <button className="soc-primary" onClick={onVerify} disabled={verifying || report.status === 'TAMPERED'}>
-            {verifying ? <RefreshCw className="spin" size={17} /> : <Fingerprint size={17} />}
-            {verifying ? 'Verifying...' : 'Verify Integrity'}
-          </button>
-        </div>
+            <div className="proof-grid sprint4-proof-grid">
+              <CopyableValue label="Contract Address" value={proof?.contract_address || systemStatus?.contract_address} onCopied={onCopied} emphasize />
+              <CopyableValue label="Transaction Hash" value={proof?.tx_hash} onCopied={onCopied} emphasize />
+              <CopyableValue label="Report Hash" value={proof?.report_hash || report.report_hash} onCopied={onCopied} />
+              <CopyableValue label="Evidence Hash" value={proof?.evidence_hash || report.evidence_hash} onCopied={onCopied} />
+              <CopyableValue label="Combined Hash" value={proof?.combined_hash || report.combined_hash} onCopied={onCopied} emphasize />
+            </div>
+
+            <div className="explorer-callout">
+              <div className="explorer-status">
+                <Fingerprint size={21} />
+                <div>
+                  <strong>{proof?.verification_result || 'PENDING'}</strong>
+                  <span>{proof?.message || systemStatus?.message || 'Blockchain proof context is not available yet.'}</span>
+                </div>
+              </div>
+              <div className="explorer-actions">
+                <button className="soc-primary" onClick={onVerify} disabled={verifying || report.status === 'TAMPERED'}>
+                  {verifying ? <RefreshCw className="spin" size={17} /> : <Fingerprint size={17} />}
+                  {verifying ? 'Verifying...' : 'Verify Integrity'}
+                </button>
+                <button className="soc-secondary" onClick={openExplorer} disabled={explorerDisabled}>
+                  <Network size={17} />
+                  {explorerDisabled ? 'Local Explorer Unavailable' : 'Open Explorer'}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
       </article>
 
-      <article className="soc-panel">
-        <h2>Chain Context</h2>
+      <article className="soc-panel chain-health-panel">
+        <h2>Chain Health</h2>
         <div className="soc-data-grid one-column">
-          <DataRow label="Network" value="Hardhat Local" />
-          <DataRow label="Registry Type" value="Hash-based proof" />
-          <DataRow label="Sensitive Content" value="Not stored on-chain" />
-          <DataRow label="Explorer" value="Planned for Sepolia" />
+          <DataRow label="Provider" value={systemStatus?.provider_url || 'Unknown'} mono />
+          <DataRow label="Connection" value={systemStatus?.connected ? 'Connected' : 'Disconnected'} />
+          <DataRow label="Blockchain Enabled" value={systemStatus?.blockchain_enabled ? 'Yes' : 'No'} />
+          <DataRow label="Explorer Base" value={systemStatus?.explorer_base_url || 'Local network has no public explorer'} mono />
+          <DataRow label="Sensitive Content" value="Never stored on-chain" />
+        </div>
+        <div className="locked-state-box">
+          <ShieldCheck size={20} />
+          <div>
+            <strong>Privacy-preserving proof</strong>
+            <span>Blockchain stores hashes and transaction proofs, not report descriptions or evidence files.</span>
+          </div>
         </div>
       </article>
     </div>
+  )
+}
+
+function IntegrityTimelineTab({ events, loading, onRefresh, onVerify, verifying }) {
+  const toneByStatus = {
+    DONE: 'success',
+    PENDING: 'warning',
+    WARNING: 'warning',
+    FAILED: 'danger',
+  }
+
+  return (
+    <article className="soc-panel integrity-lifecycle-panel full-height-panel">
+      <div className="panel-heading inline-heading">
+        <div>
+          <h2>Integrity Timeline</h2>
+          <p>Technical lifecycle from encryption, hashing, blockchain registration, to integrity recheck.</p>
+        </div>
+        <div className="soc-actions inline-actions">
+          <button className="soc-ghost compact" onClick={onRefresh}><RefreshCw size={15} /> Refresh</button>
+          <button className="soc-primary compact" onClick={onVerify} disabled={verifying}>
+            {verifying ? <RefreshCw className="spin" size={15} /> : <Fingerprint size={15} />}
+            {verifying ? 'Rechecking...' : 'Recheck'}
+          </button>
+        </div>
+      </div>
+
+      {loading ? (
+        <LoadingState title="Loading integrity lifecycle" description="Fetching encryption, hashing, smart contract, and verification events." />
+      ) : null}
+
+      {!loading && !events?.length ? (
+        <EmptyState icon={Fingerprint} title="No integrity event" description="Integrity events will appear after report submission and verification." />
+      ) : null}
+
+      {!loading && events?.length ? (
+        <div className="integrity-timeline">
+          {events.map((event) => (
+            <article className={classNames('integrity-event', `integrity-${String(event.event_status || 'DONE').toLowerCase()}`)} key={event.id}>
+              <div className="integrity-marker"><Fingerprint size={15} /></div>
+              <div className="integrity-event-body">
+                <div className="audit-head">
+                  <strong>{event.title}</strong>
+                  <span>{formatDate(event.created_at)}</span>
+                </div>
+                <p>{event.description}</p>
+                <div className="audit-meta integrity-meta">
+                  <Badge tone={toneByStatus[event.event_status] || 'neutral'}>{event.event_status || 'DONE'}</Badge>
+                  <Badge>{event.actor_role || 'SYSTEM'}</Badge>
+                  {event.block_number ? <code>Block #{formatNumber(event.block_number)}</code> : null}
+                  {event.tx_hash ? <code>{shortHash(event.tx_hash, 10)}</code> : null}
+                </div>
+                {(event.report_hash || event.evidence_hash || event.combined_hash) ? (
+                  <div className="integrity-hash-strip">
+                    {event.report_hash ? <code>Report {shortHash(event.report_hash, 8)}</code> : null}
+                    {event.evidence_hash ? <code>Evidence {shortHash(event.evidence_hash, 8)}</code> : null}
+                    {event.combined_hash ? <code>Combined {shortHash(event.combined_hash, 8)}</code> : null}
+                  </div>
+                ) : null}
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : null}
+    </article>
   )
 }
 
@@ -1037,6 +1158,11 @@ function InvestigatorNotesTab({ report }) {
 function CaseWorkspace({
   report,
   audits,
+  blockchainProof,
+  blockchainStatus,
+  integrityEvents,
+  loadingBlockchain,
+  loadingIntegrity,
   activeTab,
   setActiveTab,
   pendingStatus,
@@ -1047,10 +1173,12 @@ function CaseWorkspace({
   onConfirmStatus,
   updatingStatus,
   onRefreshAudit,
+  onRefreshIntegrity,
 }) {
   const tabs = [
     ['overview', 'Overview', Eye],
-    ['blockchain', 'Blockchain', Layers3],
+    ['blockchain', 'Explorer', Layers3],
+    ['integrity', 'Integrity', Fingerprint],
     ['audit', 'Audit Trail', Activity],
     ['actions', 'Actions', ClipboardCheck],
     ['notes', 'Notes', FileCheck],
@@ -1068,7 +1196,26 @@ function CaseWorkspace({
       </nav>
 
       {activeTab === 'overview' && <CaseOverviewTab report={report} />}
-      {activeTab === 'blockchain' && <BlockchainEvidenceTab report={report} onCopied={onCopied} onVerify={onVerify} verifying={verifying} />}
+      {activeTab === 'blockchain' && (
+        <BlockchainEvidenceTab
+          report={report}
+          proof={blockchainProof}
+          systemStatus={blockchainStatus}
+          loading={loadingBlockchain}
+          onCopied={onCopied}
+          onVerify={onVerify}
+          verifying={verifying}
+        />
+      )}
+      {activeTab === 'integrity' && (
+        <IntegrityTimelineTab
+          events={integrityEvents}
+          loading={loadingIntegrity}
+          onRefresh={onRefreshIntegrity}
+          onVerify={onVerify}
+          verifying={verifying}
+        />
+      )}
       {activeTab === 'audit' && <AuditTrailTab report={report} audits={audits} onRefresh={onRefreshAudit} />}
       {activeTab === 'actions' && (
         <StatusActionPanel
@@ -1090,6 +1237,9 @@ function InvestigatorCommandCenter({ navigate }) {
   const [stats, setStats] = useState(null)
   const [selected, setSelected] = useState(null)
   const [audits, setAudits] = useState([])
+  const [blockchainStatus, setBlockchainStatus] = useState(null)
+  const [blockchainProof, setBlockchainProof] = useState(null)
+  const [integrityEvents, setIntegrityEvents] = useState([])
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
   const [severityFilter, setSeverityFilter] = useState('ALL')
@@ -1097,6 +1247,8 @@ function InvestigatorCommandCenter({ navigate }) {
   const [pendingStatus, setPendingStatus] = useState(null)
   const [loadingReports, setLoadingReports] = useState(false)
   const [loadingDetail, setLoadingDetail] = useState(false)
+  const [loadingBlockchain, setLoadingBlockchain] = useState(false)
+  const [loadingIntegrity, setLoadingIntegrity] = useState(false)
   const [updatingStatus, setUpdatingStatus] = useState(false)
   const [verifying, setVerifying] = useState(false)
   const [error, setError] = useState(null)
@@ -1125,12 +1277,14 @@ function InvestigatorCommandCenter({ navigate }) {
     try {
       const trimmed = token.trim()
       sessionStorage.setItem(INVESTIGATOR_TOKEN_KEY, trimmed)
-      const [reportData, statsData] = await Promise.all([
+      const [reportData, statsData, chainData] = await Promise.all([
         listInvestigatorReports(trimmed),
         getInvestigatorStats(trimmed),
+        getBlockchainStatus(trimmed),
       ])
       setReports(reportData)
       setStats(statsData)
+      setBlockchainStatus(chainData)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -1141,18 +1295,26 @@ function InvestigatorCommandCenter({ navigate }) {
   const refreshSelected = async (reportId = selected?.report_id) => {
     if (!reportId) return
     setLoadingDetail(true)
+    setLoadingBlockchain(true)
+    setLoadingIntegrity(true)
     setError(null)
     try {
-      const [detailData, auditData] = await Promise.all([
+      const [detailData, auditData, proofData, timelineData] = await Promise.all([
         getInvestigatorReport(token, reportId),
         getReportAuditLogs(token, reportId),
+        getReportBlockchainProof(token, reportId),
+        getReportIntegrityTimeline(token, reportId),
       ])
       setSelected(detailData)
       setAudits(auditData)
+      setBlockchainProof(proofData)
+      setIntegrityEvents(timelineData)
     } catch (err) {
       setError(err.message)
     } finally {
       setLoadingDetail(false)
+      setLoadingBlockchain(false)
+      setLoadingIntegrity(false)
     }
   }
 
@@ -1183,7 +1345,7 @@ function InvestigatorCommandCenter({ navigate }) {
       setMessage(`Status berhasil diperbarui menjadi ${response.status}.`)
       setPendingStatus(null)
       await refreshAll()
-      setActiveWorkspaceTab('audit')
+      setActiveWorkspaceTab('integrity')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -1200,7 +1362,7 @@ function InvestigatorCommandCenter({ navigate }) {
       const response = await verifyReportIntegrity(token, selected.report_id)
       setMessage(response.message || (response.integrity_valid ? 'Integrity verification passed.' : 'Integrity verification failed.'))
       await refreshAll()
-      setActiveWorkspaceTab('audit')
+      setActiveWorkspaceTab('integrity')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -1215,6 +1377,9 @@ function InvestigatorCommandCenter({ navigate }) {
     setStats(null)
     setSelected(null)
     setAudits([])
+    setBlockchainProof(null)
+    setIntegrityEvents([])
+    setBlockchainStatus(null)
     navigate('/investigator')
   }
 
@@ -1237,6 +1402,7 @@ function InvestigatorCommandCenter({ navigate }) {
             <p>Enterprise case review workspace for integrity verification, blockchain proof review, audit trail monitoring, and controlled status transition.</p>
           </div>
           <div className="soc-actions">
+            {blockchainStatus ? <Badge tone={blockchainStatus.connected ? 'success' : 'warning'} icon={Layers3}>Block {formatNumber(blockchainStatus.latest_block)}</Badge> : null}
             <button className="soc-secondary" onClick={refreshAll} disabled={loadingReports}>
               {loadingReports ? <RefreshCw className="spin" size={17} /> : <RefreshCw size={17} />} Refresh
             </button>
@@ -1321,6 +1487,11 @@ function InvestigatorCommandCenter({ navigate }) {
               <CaseWorkspace
                 report={selected}
                 audits={audits}
+                blockchainProof={blockchainProof}
+                blockchainStatus={blockchainStatus}
+                integrityEvents={integrityEvents}
+                loadingBlockchain={loadingBlockchain}
+                loadingIntegrity={loadingIntegrity}
                 activeTab={activeWorkspaceTab}
                 setActiveTab={setActiveWorkspaceTab}
                 pendingStatus={pendingStatus}
@@ -1331,6 +1502,7 @@ function InvestigatorCommandCenter({ navigate }) {
                 onConfirmStatus={changeStatus}
                 updatingStatus={updatingStatus}
                 onRefreshAudit={() => refreshSelected()}
+                onRefreshIntegrity={() => refreshSelected()}
               />
             ) : null}
           </section>

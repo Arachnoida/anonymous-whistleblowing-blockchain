@@ -3,6 +3,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from app.core.security import require_investigator
 from app.schemas.report_schema import (
     AuditLogItem,
+    BlockchainProofResponse,
+    BlockchainSystemStatus,
+    IntegrityTimelineItem,
     InvestigatorReportDetail,
     InvestigatorReportListItem,
     InvestigatorStats,
@@ -11,6 +14,9 @@ from app.schemas.report_schema import (
     VerifyIntegrityResponse,
 )
 from app.services.report_service import (
+    get_blockchain_proof,
+    get_blockchain_system_status,
+    get_integrity_timeline,
     get_investigator_stats,
     get_report_audit_logs,
     get_report_detail,
@@ -29,6 +35,11 @@ router = APIRouter(
 @router.get("/stats", response_model=InvestigatorStats)
 def get_stats():
     return get_investigator_stats()
+
+
+@router.get("/system/blockchain", response_model=BlockchainSystemStatus)
+def get_system_blockchain_status():
+    return get_blockchain_system_status()
 
 
 @router.get("/reports", response_model=list[InvestigatorReportListItem])
@@ -52,8 +63,32 @@ def get_audit_logs(report_id: str):
     return data
 
 
+@router.get("/reports/{report_id}/blockchain-proof", response_model=BlockchainProofResponse)
+def get_report_blockchain_proof(report_id: str):
+    data = get_blockchain_proof(report_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="Report not found")
+    return data
+
+
+@router.get("/reports/{report_id}/integrity-timeline", response_model=list[IntegrityTimelineItem])
+def get_report_integrity_timeline(report_id: str):
+    data = get_integrity_timeline(report_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Report not found")
+    return data
+
+
 @router.post("/reports/{report_id}/verify", response_model=VerifyIntegrityResponse)
 def verify_integrity(report_id: str):
+    data = verify_report_integrity(report_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="Report not found")
+    return data
+
+
+@router.post("/reports/{report_id}/integrity/recheck", response_model=VerifyIntegrityResponse)
+def recheck_integrity(report_id: str):
     data = verify_report_integrity(report_id)
     if not data:
         raise HTTPException(status_code=404, detail="Report not found")

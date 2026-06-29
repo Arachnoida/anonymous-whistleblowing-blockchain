@@ -87,3 +87,51 @@ class VerifyIntegrityResponse(BaseModel):
     integrity_valid: bool
     status: str
     message: str
+
+
+class BlockchainSystemStatus(BaseModel):
+    blockchain_enabled: bool
+    provider_url: str
+    network_name: str
+    chain_id: Optional[int]
+    connected: bool
+    latest_block: Optional[int]
+    gas_price_wei: Optional[int]
+    contract_address: Optional[str]
+    explorer_base_url: Optional[str]
+    message: str
+
+
+class BlockchainProofResponse(BaseModel):
+    report_id: str
+    network_name: str
+    chain_id: Optional[int]
+    contract_address: Optional[str]
+    tx_hash: Optional[str]
+    block_number: Optional[int]
+    block_timestamp: Optional[str]
+    gas_used: Optional[int]
+    function_name: Optional[str]
+    combined_hash: str
+    report_hash: str
+    evidence_hash: Optional[str]
+    verification_result: str
+    explorer_url: Optional[str]
+    local_network: bool
+    message: str
+
+
+class IntegrityTimelineItem(BaseModel):
+    id: str
+    report_id: str
+    event_type: str
+    title: str
+    description: str
+    event_status: str
+    actor_role: str
+    tx_hash: Optional[str]
+    report_hash: Optional[str]
+    evidence_hash: Optional[str]
+    combined_hash: Optional[str]
+    block_number: Optional[int]
+    created_at: str

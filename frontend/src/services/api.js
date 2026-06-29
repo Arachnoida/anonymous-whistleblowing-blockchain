@@ -66,6 +66,12 @@ export async function getInvestigatorStats(token) {
   })
 }
 
+export async function getBlockchainStatus(token) {
+  return request('/api/investigator/system/blockchain', {
+    headers: investigatorHeaders(token),
+  })
+}
+
 export async function getInvestigatorReport(token, reportId) {
   return request(`/api/investigator/reports/${encodeURIComponent(reportId)}`, {
     headers: investigatorHeaders(token),
@@ -74,6 +80,18 @@ export async function getInvestigatorReport(token, reportId) {
 
 export async function getReportAuditLogs(token, reportId) {
   return request(`/api/investigator/reports/${encodeURIComponent(reportId)}/audit-logs`, {
+    headers: investigatorHeaders(token),
+  })
+}
+
+export async function getReportBlockchainProof(token, reportId) {
+  return request(`/api/investigator/reports/${encodeURIComponent(reportId)}/blockchain-proof`, {
+    headers: investigatorHeaders(token),
+  })
+}
+
+export async function getReportIntegrityTimeline(token, reportId) {
+  return request(`/api/investigator/reports/${encodeURIComponent(reportId)}/integrity-timeline`, {
     headers: investigatorHeaders(token),
   })
 }
@@ -88,6 +106,13 @@ export async function updateReportStatus(token, reportId, status) {
 
 export async function verifyReportIntegrity(token, reportId) {
   return request(`/api/investigator/reports/${encodeURIComponent(reportId)}/verify`, {
+    method: 'POST',
+    headers: investigatorHeaders(token),
+  })
+}
+
+export async function recheckReportIntegrity(token, reportId) {
+  return request(`/api/investigator/reports/${encodeURIComponent(reportId)}/integrity/recheck`, {
     method: 'POST',
     headers: investigatorHeaders(token),
   })
