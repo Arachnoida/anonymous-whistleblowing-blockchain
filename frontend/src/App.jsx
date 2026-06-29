@@ -635,12 +635,339 @@ function MetricCard({ label, value, description, icon: Icon, tone = 'neutral' })
   )
 }
 
+function getSeverity(report) {
+  const category = String(report?.category || '').toLowerCase()
+  const title = String(report?.title || report?.title_preview || '').toLowerCase()
+  const text = `${category} ${title}`
+
+  if (text.includes('kekerasan') || text.includes('pelecehan') || text.includes('tampered')) return 'CRITICAL'
+  if (text.includes('korupsi') || text.includes('fraud') || text.includes('gratifikasi') || text.includes('penyalahgunaan')) return 'HIGH'
+  if (text.includes('etik') || text.includes('data')) return 'MEDIUM'
+  return 'LOW'
+}
+
+function severityTone(severity) {
+  return {
+    CRITICAL: 'danger',
+    HIGH: 'warning',
+    MEDIUM: 'info',
+    LOW: 'success',
+  }[severity] || 'neutral'
+}
+
+function getAllowedTransitions(status) {
+  const transitions = {
+    SUBMITTED: ['UNDER_REVIEW', 'REJECTED'],
+    REGISTERED_ON_CHAIN: ['UNDER_REVIEW', 'REJECTED'],
+    VERIFIED: ['UNDER_REVIEW', 'INVESTIGATING', 'REJECTED'],
+    UNDER_REVIEW: ['INVESTIGATING', 'REJECTED', 'CLOSED'],
+    INVESTIGATING: ['CLOSED', 'REJECTED'],
+    CLOSED: [],
+    REJECTED: [],
+    TAMPERED: [],
+  }
+  return transitions[status] || []
+}
+
+function isTerminalStatus(status) {
+  return ['CLOSED', 'REJECTED', 'TAMPERED'].includes(status)
+}
+
+function CopyableValue({ label, value, onCopied, emphasize = false }) {
+  const displayValue = value || '-'
+  const canCopy = Boolean(value)
+
+  const copy = async () => {
+    if (!canCopy) return
+    try {
+      await navigator.clipboard?.writeText(String(value))
+      onCopied?.(`${label} berhasil disalin.`)
+    } catch {
+      onCopied?.(`Tidak dapat menyalin ${label}.`)
+    }
+  }
+
+  return (
+    <div className={classNames('copyable-value', emphasize && 'emphasize')}>
+      <span>{label}</span>
+      <code>{displayValue}</code>
+      <button type="button" onClick={copy} disabled={!canCopy}>Copy</button>
+    </div>
+  )
+}
+
+function CaseHeader({ report }) {
+  const severity = getSeverity(report)
+  return (
+    <div className="case-workspace-header">
+      <div>
+        <div className="case-header-badges">
+          <StatusBadge status={report.status} />
+          <Badge tone={severityTone(severity)} icon={AlertTriangle}>{severity}</Badge>
+          <ChainBadge chainStatus={report.chain_status} />
+        </div>
+        <h2>{report.title}</h2>
+        <p>{report.description}</p>
+      </div>
+      <div className="case-header-integrity">
+        <IntegrityBadge valid={report.integrity_valid} />
+        <small>Report ID</small>
+        <code>{report.report_id}</code>
+      </div>
+    </div>
+  )
+}
+
+function CaseOverviewTab({ report }) {
+  const severity = getSeverity(report)
+  return (
+    <div className="workspace-tab-grid">
+      <article className="soc-panel workspace-panel-large">
+        <div className="panel-heading inline-heading">
+          <div>
+            <h2>Case Overview</h2>
+            <p>Ringkasan operasional untuk investigator.</p>
+          </div>
+          <Badge tone={severityTone(severity)} icon={ShieldAlert}>{severity} Priority</Badge>
+        </div>
+        <div className="soc-data-grid">
+          <DataRow label="Report ID" value={report.report_id} mono />
+          <DataRow label="Category" value={report.category} />
+          <DataRow label="Location" value={report.incident_location || 'Not provided'} />
+          <DataRow label="Incident Date" value={report.incident_date || 'Not provided'} />
+          <DataRow label="Evidence" value={report.evidence_filename || 'No evidence file'} />
+          <DataRow label="Created" value={formatDate(report.created_at)} />
+          <DataRow label="Updated" value={formatDate(report.updated_at)} />
+          <DataRow label="Terminal Case" value={isTerminalStatus(report.status) ? 'Yes' : 'No'} />
+        </div>
+      </article>
+
+      <article className="soc-panel decision-panel">
+        <h2>Investigation Guidance</h2>
+        <div className="guidance-stack">
+          <div>
+            <strong>1. Verify integrity</strong>
+            <span>Pastikan hash lokal sesuai dengan proof yang dicatat.</span>
+          </div>
+          <div>
+            <strong>2. Review evidence metadata</strong>
+            <span>Periksa kategori, lokasi, bukti, dan kronologi laporan.</span>
+          </div>
+          <div>
+            <strong>3. Update status carefully</strong>
+            <span>Setiap perubahan status masuk ke audit trail.</span>
+          </div>
+        </div>
+      </article>
+    </div>
+  )
+}
+
+function BlockchainEvidenceTab({ report, onCopied, onVerify, verifying }) {
+  return (
+    <div className="workspace-tab-grid">
+      <article className="soc-panel workspace-panel-large blockchain-evidence-v2">
+        <div className="panel-heading inline-heading">
+          <div>
+            <h2>Blockchain Evidence</h2>
+            <p>Technical proof package for report integrity verification.</p>
+          </div>
+          <div className="chain-stack">
+            <ChainBadge chainStatus={report.chain_status} />
+            <IntegrityBadge valid={report.integrity_valid} />
+          </div>
+        </div>
+
+        <div className="proof-grid">
+          <CopyableValue label="Transaction Hash" value={report.tx_hash} onCopied={onCopied} emphasize />
+          <CopyableValue label="Report Hash" value={report.report_hash} onCopied={onCopied} />
+          <CopyableValue label="Evidence Hash" value={report.evidence_hash} onCopied={onCopied} />
+          <CopyableValue label="Combined Hash" value={report.combined_hash} onCopied={onCopied} emphasize />
+        </div>
+
+        <div className="verification-callout">
+          <Fingerprint size={22} />
+          <div>
+            <strong>Integrity Verification</strong>
+            <p>Backend akan menghitung ulang hash dari encrypted payload dan membandingkannya dengan hash yang tercatat.</p>
+          </div>
+          <button className="soc-primary" onClick={onVerify} disabled={verifying || report.status === 'TAMPERED'}>
+            {verifying ? <RefreshCw className="spin" size={17} /> : <Fingerprint size={17} />}
+            {verifying ? 'Verifying...' : 'Verify Integrity'}
+          </button>
+        </div>
+      </article>
+
+      <article className="soc-panel">
+        <h2>Chain Context</h2>
+        <div className="soc-data-grid one-column">
+          <DataRow label="Network" value="Hardhat Local" />
+          <DataRow label="Registry Type" value="Hash-based proof" />
+          <DataRow label="Sensitive Content" value="Not stored on-chain" />
+          <DataRow label="Explorer" value="Planned for Sepolia" />
+        </div>
+      </article>
+    </div>
+  )
+}
+
+function buildSyntheticTimeline(report, audits = []) {
+  const base = [
+    {
+      key: 'submitted',
+      title: 'Report submitted',
+      description: 'Anonymous report accepted by backend service.',
+      timestamp: report?.created_at,
+      done: true,
+      icon: ClipboardCheck,
+    },
+    {
+      key: 'registered',
+      title: 'Registered on-chain',
+      description: report?.chain_status === 'ON_CHAIN' ? 'Integrity hash registered to blockchain.' : 'Blockchain registration fallback mode.',
+      timestamp: report?.created_at,
+      done: report?.chain_status === 'ON_CHAIN',
+      icon: Layers3,
+    },
+    {
+      key: 'verified',
+      title: 'Integrity verified',
+      description: report?.integrity_valid ? 'Local encrypted payload hash is valid.' : 'Integrity verification has not passed.',
+      timestamp: report?.updated_at,
+      done: report?.integrity_valid === true || ['VERIFIED', 'UNDER_REVIEW', 'INVESTIGATING', 'CLOSED'].includes(report?.status),
+      icon: Fingerprint,
+    },
+  ]
+
+  const auditEvents = audits.map((audit) => ({
+    key: `audit-${audit.id}`,
+    title: audit.action,
+    description: audit.details || 'Operational event recorded.',
+    timestamp: audit.created_at,
+    actor: audit.actor_role,
+    tx_hash: audit.tx_hash,
+    done: true,
+    icon: Activity,
+  }))
+
+  return [...base, ...auditEvents].sort((a, b) => {
+    const at = new Date(a.timestamp || 0).getTime()
+    const bt = new Date(b.timestamp || 0).getTime()
+    return bt - at
+  })
+}
+
+function AuditTimelineV2({ report, audits }) {
+  const events = buildSyntheticTimeline(report, audits)
+
+  if (!events.length) {
+    return <EmptyState icon={Activity} title="No audit event yet" description="Audit trail will appear after report access, verification, or status update." />
+  }
+
+  return (
+    <div className="audit-timeline-v2">
+      {events.map((event) => {
+        const Icon = event.icon || Activity
+        return (
+          <article className={classNames('timeline-v2-item', event.done && 'done')} key={event.key}>
+            <div className="timeline-v2-marker"><Icon size={15} /></div>
+            <div className="timeline-v2-body">
+              <div className="audit-head">
+                <strong>{event.title}</strong>
+                <span>{formatDate(event.timestamp)}</span>
+              </div>
+              <p>{event.description}</p>
+              <div className="audit-meta">
+                {event.actor ? <Badge>{event.actor}</Badge> : null}
+                {event.tx_hash ? <code>{shortHash(event.tx_hash, 10)}</code> : null}
+              </div>
+            </div>
+          </article>
+        )
+      })}
+    </div>
+  )
+}
+
+function AuditTrailTab({ report, audits, onRefresh }) {
+  return (
+    <article className="soc-panel audit-panel full-height-panel">
+      <div className="panel-heading inline-heading">
+        <div>
+          <h2>Audit Timeline</h2>
+          <p>Traceable operational events for this report.</p>
+        </div>
+        <button className="soc-ghost compact" onClick={onRefresh}><RefreshCw size={15} /> Refresh</button>
+      </div>
+      <AuditTimelineV2 report={report} audits={audits} />
+    </article>
+  )
+}
+
+function StatusActionPanel({ report, pendingStatus, setPendingStatus, onConfirm, updatingStatus }) {
+  const allowedTransitions = getAllowedTransitions(report.status)
+
+  return (
+    <div className="workspace-tab-grid">
+      <article className="soc-panel workspace-panel-large">
+        <div className="panel-heading inline-heading">
+          <div>
+            <h2>Status Transition</h2>
+            <p>Perubahan status harus mengikuti workflow investigasi.</p>
+          </div>
+          <StatusBadge status={report.status} />
+        </div>
+
+        {allowedTransitions.length ? (
+          <div className="status-action-grid v2">
+            {allowedTransitions.map((status) => (
+              <button key={status} className={pendingStatus === status ? 'active' : ''} onClick={() => setPendingStatus(status)} disabled={updatingStatus}>
+                {status}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="locked-state-box">
+            <LockKeyhole size={20} />
+            <div>
+              <strong>Terminal case</strong>
+              <span>Status {report.status} tidak memiliki transisi lanjutan pada UI investigator.</span>
+            </div>
+          </div>
+        )}
+
+        {pendingStatus && (
+          <div className="confirmation-panel">
+            <AlertTriangle size={20} />
+            <div>
+              <strong>Confirm status update</strong>
+              <p>Ubah status laporan dari <code>{report.status}</code> menjadi <code>{pendingStatus}</code>? Aksi ini akan dicatat dalam audit trail.</p>
+              <div className="confirmation-actions">
+                <button className="soc-ghost" onClick={() => setPendingStatus(null)} disabled={updatingStatus}>Cancel</button>
+                <button className="soc-primary" onClick={() => onConfirm(pendingStatus)} disabled={updatingStatus}>
+                  {updatingStatus ? <RefreshCw className="spin" size={16} /> : <CheckCircle2 size={16} />}
+                  Confirm Update
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </article>
+
+      <article className="soc-panel decision-panel">
+        <h2>Allowed Workflow</h2>
+        <InvestigatorTimeline currentStatus={report.status} />
+      </article>
+    </div>
+  )
+}
+
 function InvestigatorTimeline({ currentStatus }) {
   const isExceptional = currentStatus === 'TAMPERED' || currentStatus === 'REJECTED'
   const activeIndex = INVESTIGATOR_WORKFLOW.indexOf(currentStatus)
 
   return (
-    <div className="soc-timeline">
+    <div className="soc-timeline compact-timeline">
       {INVESTIGATOR_WORKFLOW.map((status, index) => {
         const done = !isExceptional && activeIndex >= index
         const current = status === currentStatus
@@ -667,29 +994,92 @@ function InvestigatorTimeline({ currentStatus }) {
   )
 }
 
-function AuditTrail({ audits }) {
-  if (!audits.length) {
-    return <EmptyState icon={Activity} title="No audit event yet" description="Audit trail will appear after report access, verification, or status update." />
-  }
+function InvestigatorNotesTab({ report }) {
+  const [note, setNote] = useState('')
+  return (
+    <div className="workspace-tab-grid">
+      <article className="soc-panel workspace-panel-large">
+        <div className="panel-heading inline-heading">
+          <div>
+            <h2>Investigator Notes</h2>
+            <p>Draft-only notes for demo. Backend persistence is planned for Sprint 3B.</p>
+          </div>
+          <Badge tone="warning" icon={ClipboardCheck}>Local Draft</Badge>
+        </div>
+        <textarea
+          className="notes-textarea"
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          placeholder={`Catatan investigasi internal untuk ${report.report_id}. Hindari menulis data pribadi yang tidak perlu.`}
+          rows={8}
+        />
+        <div className="locked-state-box">
+          <ShieldCheck size={20} />
+          <div>
+            <strong>Security note</strong>
+            <span>Notes ini belum dikirim ke backend. Fitur persistence akan membutuhkan audit log dan role-based authorization.</span>
+          </div>
+        </div>
+      </article>
+
+      <article className="soc-panel decision-panel">
+        <h2>Future Notes Model</h2>
+        <div className="guidance-stack">
+          <div><strong>Case note</strong><span>Catatan investigator yang tercatat di audit trail.</span></div>
+          <div><strong>Evidence note</strong><span>Catatan terhadap bukti digital tertentu.</span></div>
+          <div><strong>Decision note</strong><span>Alasan penutupan, penolakan, atau eskalasi kasus.</span></div>
+        </div>
+      </article>
+    </div>
+  )
+}
+
+function CaseWorkspace({
+  report,
+  audits,
+  activeTab,
+  setActiveTab,
+  pendingStatus,
+  setPendingStatus,
+  onCopied,
+  onVerify,
+  verifying,
+  onConfirmStatus,
+  updatingStatus,
+  onRefreshAudit,
+}) {
+  const tabs = [
+    ['overview', 'Overview', Eye],
+    ['blockchain', 'Blockchain', Layers3],
+    ['audit', 'Audit Trail', Activity],
+    ['actions', 'Actions', ClipboardCheck],
+    ['notes', 'Notes', FileCheck],
+  ]
 
   return (
-    <div className="audit-list">
-      {audits.map((item) => (
-        <article className="audit-item" key={item.id}>
-          <div className="audit-marker"><Activity size={14} /></div>
-          <div>
-            <div className="audit-head">
-              <strong>{item.action}</strong>
-              <span>{formatDate(item.created_at)}</span>
-            </div>
-            <p>{item.details || 'No details provided.'}</p>
-            <div className="audit-meta">
-              <Badge>{item.actor_role}</Badge>
-              {item.tx_hash ? <code>{shortHash(item.tx_hash, 10)}</code> : null}
-            </div>
-          </div>
-        </article>
-      ))}
+    <div className="case-workspace-v2">
+      <CaseHeader report={report} />
+      <nav className="workspace-tabs">
+        {tabs.map(([key, label, Icon]) => (
+          <button key={key} className={activeTab === key ? 'active' : ''} onClick={() => setActiveTab(key)}>
+            <Icon size={16} /> {label}
+          </button>
+        ))}
+      </nav>
+
+      {activeTab === 'overview' && <CaseOverviewTab report={report} />}
+      {activeTab === 'blockchain' && <BlockchainEvidenceTab report={report} onCopied={onCopied} onVerify={onVerify} verifying={verifying} />}
+      {activeTab === 'audit' && <AuditTrailTab report={report} audits={audits} onRefresh={onRefreshAudit} />}
+      {activeTab === 'actions' && (
+        <StatusActionPanel
+          report={report}
+          pendingStatus={pendingStatus}
+          setPendingStatus={setPendingStatus}
+          onConfirm={onConfirmStatus}
+          updatingStatus={updatingStatus}
+        />
+      )}
+      {activeTab === 'notes' && <InvestigatorNotesTab report={report} />}
     </div>
   )
 }
@@ -702,6 +1092,9 @@ function InvestigatorCommandCenter({ navigate }) {
   const [audits, setAudits] = useState([])
   const [query, setQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState('ALL')
+  const [severityFilter, setSeverityFilter] = useState('ALL')
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState('overview')
+  const [pendingStatus, setPendingStatus] = useState(null)
   const [loadingReports, setLoadingReports] = useState(false)
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [updatingStatus, setUpdatingStatus] = useState(false)
@@ -712,12 +1105,14 @@ function InvestigatorCommandCenter({ navigate }) {
   const filteredReports = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase()
     return reports.filter((report) => {
+      const severity = getSeverity(report)
       const matchesStatus = statusFilter === 'ALL' || report.status === statusFilter
-      const searchable = [report.report_id, report.title_preview, report.category, report.status, report.chain_status]
+      const matchesSeverity = severityFilter === 'ALL' || severity === severityFilter
+      const searchable = [report.report_id, report.title_preview, report.category, report.status, report.chain_status, severity]
       const matchesQuery = !normalizedQuery || searchable.some((value) => String(value || '').toLowerCase().includes(normalizedQuery))
-      return matchesStatus && matchesQuery
+      return matchesStatus && matchesSeverity && matchesQuery
     })
-  }, [reports, query, statusFilter])
+  }, [reports, query, statusFilter, severityFilter])
 
   const loadReports = async () => {
     if (!token.trim()) {
@@ -768,6 +1163,8 @@ function InvestigatorCommandCenter({ navigate }) {
 
   const openReport = async (reportId) => {
     setMessage(null)
+    setPendingStatus(null)
+    setActiveWorkspaceTab('overview')
     await refreshSelected(reportId)
   }
 
@@ -778,16 +1175,15 @@ function InvestigatorCommandCenter({ navigate }) {
       return
     }
 
-    const destructive = ['REJECTED', 'CLOSED', 'TAMPERED'].includes(status)
-    if (destructive && !window.confirm(`Ubah status laporan menjadi ${status}?`)) return
-
     setUpdatingStatus(true)
     setError(null)
     setMessage(null)
     try {
       const response = await updateReportStatus(token, selected.report_id, status)
       setMessage(`Status berhasil diperbarui menjadi ${response.status}.`)
+      setPendingStatus(null)
       await refreshAll()
+      setActiveWorkspaceTab('audit')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -802,8 +1198,9 @@ function InvestigatorCommandCenter({ navigate }) {
     setMessage(null)
     try {
       const response = await verifyReportIntegrity(token, selected.report_id)
-      setMessage(response.message)
+      setMessage(response.message || (response.integrity_valid ? 'Integrity verification passed.' : 'Integrity verification failed.'))
       await refreshAll()
+      setActiveWorkspaceTab('audit')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -832,12 +1229,12 @@ function InvestigatorCommandCenter({ navigate }) {
 
   return (
     <InvestigatorLayout navigate={navigate}>
-      <main className="soc-dashboard">
+      <main className="soc-dashboard sprint3-dashboard">
         <section className="soc-hero-row">
           <div>
             <Badge tone="warning" icon={UserCog}>Authorized Investigator</Badge>
-            <h1>Command Center</h1>
-            <p>Review case queue, verify integrity proof, monitor audit trail, and update investigation status.</p>
+            <h1>Investigation Workspace</h1>
+            <p>Enterprise case review workspace for integrity verification, blockchain proof review, audit trail monitoring, and controlled status transition.</p>
           </div>
           <div className="soc-actions">
             <button className="soc-secondary" onClick={refreshAll} disabled={loadingReports}>
@@ -850,15 +1247,16 @@ function InvestigatorCommandCenter({ navigate }) {
         {error && <div className="soc-alert error"><AlertTriangle size={18} /> {error}</div>}
         {message && <div className="soc-alert success"><CheckCircle2 size={18} /> {message}</div>}
 
-        <section className="soc-metrics-grid">
+        <section className="soc-metrics-grid sprint3-metrics">
           <MetricCard label="Total Reports" value={stats?.total_reports} description="All submitted reports" icon={Database} />
           <MetricCard label="On-chain" value={stats?.on_chain_reports} description="Registered integrity proof" icon={Layers3} tone="success" />
           <MetricCard label="Open Cases" value={stats?.open_reports} description="Active investigation queue" icon={Activity} tone="warning" />
+          <MetricCard label="Closed" value={stats?.closed_reports} description="Completed or resolved cases" icon={CheckCircle2} tone="success" />
           <MetricCard label="Tampered" value={stats?.tampered_reports} description="Integrity escalation" icon={ShieldAlert} tone="danger" />
         </section>
 
-        <section className="soc-workspace-grid">
-          <aside className="case-queue-panel">
+        <section className="soc-workspace-grid sprint3-workspace-grid">
+          <aside className="case-queue-panel sprint3-case-queue">
             <div className="panel-heading compact-heading">
               <div>
                 <h2>Case Queue</h2>
@@ -868,7 +1266,7 @@ function InvestigatorCommandCenter({ navigate }) {
             <div className="case-filters">
               <label>
                 <Search size={16} />
-                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search report ID, category..." />
+                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search report ID, category, severity..." />
               </label>
               <label>
                 <ListFilter size={16} />
@@ -877,100 +1275,63 @@ function InvestigatorCommandCenter({ navigate }) {
                   {WORKFLOW_STATUSES.map((status) => <option value={status} key={status}>{status}</option>)}
                 </select>
               </label>
+              <label>
+                <AlertTriangle size={16} />
+                <select value={severityFilter} onChange={(event) => setSeverityFilter(event.target.value)}>
+                  <option value="ALL">All Severity</option>
+                  <option value="CRITICAL">Critical</option>
+                  <option value="HIGH">High</option>
+                  <option value="MEDIUM">Medium</option>
+                  <option value="LOW">Low</option>
+                </select>
+              </label>
             </div>
-            <div className="case-list">
+            <div className="case-list sprint3-case-list">
               {loadingReports ? <LoadingState title="Loading case queue" description="Fetching investigator reports." /> : null}
               {!loadingReports && !filteredReports.length ? <EmptyState icon={FileSearch} title="No reports found" description="Submit a report or change the current filter." /> : null}
-              {filteredReports.map((report) => (
-                <button className={classNames('case-row', selected?.report_id === report.report_id && 'active')} key={report.report_id} onClick={() => openReport(report.report_id)}>
-                  <div className="case-row-top">
-                    <strong>{report.title_preview}</strong>
-                    <StatusBadge status={report.status} />
-                  </div>
-                  <code>{report.report_id}</code>
-                  <div className="case-row-meta">
-                    <span>{report.category}</span>
-                    <span>{formatDate(report.created_at)}</span>
-                  </div>
-                </button>
-              ))}
+              {filteredReports.map((report) => {
+                const severity = getSeverity(report)
+                return (
+                  <button className={classNames('case-row sprint3-case-row', selected?.report_id === report.report_id && 'active')} key={report.report_id} onClick={() => openReport(report.report_id)}>
+                    <div className="case-row-top">
+                      <strong>{report.title_preview}</strong>
+                      <Badge tone={severityTone(severity)}>{severity}</Badge>
+                    </div>
+                    <code>{report.report_id}</code>
+                    <div className="case-row-status-line">
+                      <StatusBadge status={report.status} />
+                      <ChainBadge chainStatus={report.chain_status} />
+                    </div>
+                    <div className="case-row-meta">
+                      <span>{report.category}</span>
+                      <span>{formatDate(report.created_at)}</span>
+                    </div>
+                  </button>
+                )
+              })}
             </div>
           </aside>
 
-          <section className="case-detail-workspace">
+          <section className="case-detail-workspace sprint3-detail-workspace">
             {!selected && !loadingDetail ? (
-              <EmptyState icon={Eye} title="Select a case" description="Case detail, timeline, blockchain proof, and audit trail will appear here." />
+              <EmptyState icon={Eye} title="Select a case" description="Case workspace, blockchain evidence, audit timeline, notes, and actions will appear here." />
             ) : null}
-            {loadingDetail ? <LoadingState title="Loading secure case detail" description="Decrypting report payload metadata and fetching audit logs." /> : null}
+            {loadingDetail ? <LoadingState title="Loading secure case detail" description="Fetching encrypted report metadata, integrity proof, and audit logs." /> : null}
             {selected && !loadingDetail ? (
-              <div className="case-detail-grid">
-                <article className="soc-panel case-summary-card">
-                  <div className="case-summary-head">
-                    <div>
-                      <StatusBadge status={selected.status} />
-                      <h2>{selected.title}</h2>
-                      <p>{selected.description}</p>
-                    </div>
-                    <IntegrityBadge valid={selected.integrity_valid} />
-                  </div>
-                  <div className="soc-data-grid">
-                    <DataRow label="Report ID" value={selected.report_id} mono />
-                    <DataRow label="Category" value={selected.category} />
-                    <DataRow label="Location" value={selected.incident_location || '-'} />
-                    <DataRow label="Incident Date" value={selected.incident_date || '-'} />
-                    <DataRow label="Evidence" value={selected.evidence_filename || '-'} />
-                    <DataRow label="Updated" value={formatDate(selected.updated_at)} />
-                  </div>
-                </article>
-
-                <article className="soc-panel blockchain-card">
-                  <div className="panel-heading inline-heading">
-                    <div>
-                      <h2>Blockchain Evidence</h2>
-                      <p>Integrity proof stored as hash metadata.</p>
-                    </div>
-                    <ChainBadge chainStatus={selected.chain_status} />
-                  </div>
-                  <div className="soc-data-grid one-column">
-                    <DataRow label="Transaction Hash" value={shortHash(selected.tx_hash, 14)} mono />
-                    <DataRow label="Report Hash" value={shortHash(selected.report_hash, 14)} mono />
-                    <DataRow label="Evidence Hash" value={shortHash(selected.evidence_hash, 14)} mono />
-                    <DataRow label="Combined Hash" value={shortHash(selected.combined_hash, 14)} mono />
-                  </div>
-                  <button className="soc-primary full-button" onClick={verifyIntegrity} disabled={verifying}>
-                    {verifying ? <RefreshCw className="spin" size={17} /> : <Fingerprint size={17} />}
-                    Verify Integrity
-                  </button>
-                </article>
-
-                <article className="soc-panel">
-                  <h2>Status Timeline</h2>
-                  <InvestigatorTimeline currentStatus={selected.status} />
-                </article>
-
-                <article className="soc-panel">
-                  <h2>Status Actions</h2>
-                  <p className="muted">Use status changes only according to the authorized investigation workflow.</p>
-                  <div className="status-action-grid">
-                    {WORKFLOW_STATUSES.map((status) => (
-                      <button key={status} className={classNames(selected.status === status && 'active')} onClick={() => changeStatus(status)} disabled={updatingStatus || selected.status === 'TAMPERED'}>
-                        {status}
-                      </button>
-                    ))}
-                  </div>
-                </article>
-
-                <article className="soc-panel audit-panel">
-                  <div className="panel-heading inline-heading">
-                    <div>
-                      <h2>Audit Trail</h2>
-                      <p>Local operational trace for report access, verification, and status update.</p>
-                    </div>
-                    <button className="soc-ghost compact" onClick={() => refreshSelected()}><RefreshCw size={15} /> Refresh</button>
-                  </div>
-                  <AuditTrail audits={audits} />
-                </article>
-              </div>
+              <CaseWorkspace
+                report={selected}
+                audits={audits}
+                activeTab={activeWorkspaceTab}
+                setActiveTab={setActiveWorkspaceTab}
+                pendingStatus={pendingStatus}
+                setPendingStatus={setPendingStatus}
+                onCopied={setMessage}
+                onVerify={verifyIntegrity}
+                verifying={verifying}
+                onConfirmStatus={changeStatus}
+                updatingStatus={updatingStatus}
+                onRefreshAudit={() => refreshSelected()}
+              />
             ) : null}
           </section>
         </section>
@@ -978,6 +1339,7 @@ function InvestigatorCommandCenter({ navigate }) {
     </InvestigatorLayout>
   )
 }
+
 
 function AdminConsolePage({ navigate }) {
   return (
